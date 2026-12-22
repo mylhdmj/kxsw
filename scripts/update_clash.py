@@ -1,4 +1,3 @@
-
 import base64
 import json
 import os
@@ -17,6 +16,7 @@ TARGET_REPO = os.environ["TARGET_REPO"]
 
 VERGE_REPO = "clash-verge-rev/clash-verge-rev"
 ANDROID_REPO = "MetaCubeX/ClashMetaForAndroid"
+FLCLASH_REPO = "chen08209/FlClash"
 
 CONFIG_PATH = "link/clash.txt"
 
@@ -372,12 +372,30 @@ def read_config():
     return content, info["sha"]
 
 
-def update_config(replacements):
-    """
-    只更新 Clash 区块。
+def replace_section_urls(section_text, replacements, section_name):
+    for key, url in replacements.items():
+        pattern = rf"(?m)^{re.escape(key)}=.*$"
 
-    从独立的 Clash 标题开始，到独立的 FlClash 标题之前结束。
-    所有 FlClash 内容原样保留。
+        if not re.search(pattern, section_text):
+            raise RuntimeError(
+                f"{section_name} 区块中缺少字段：{key}。"
+                "为保护其他配置，停止提交。"
+            )
+
+        # 兼容旧配置中已有的 https\://。
+        # 替换成新的正常 HTTPS URL。
+        section_text = re.sub(
+            pattern,
+            lambda _: f"{key}={url}",
+            section_text,
+        )
+
+    return section_text
+
+
+def update_config(clash_replacements, flclash_replacements):
+    """
+    同时更新 Clash 区块和 FlClash 区块。
     """
 
     content, sha = read_config()
@@ -413,40 +431,30 @@ def update_config(replacements):
             "Clash 与 FlClash 区块顺序异常，停止修改。"
         )
 
-    # 只在 Clash 标题和 FlClash 标题之间操作。
-    section = lines[clash_start + 1:flclash_start]
-    section_text = "".join(section)
+    clash_section = replace_section_urls(
+        "".join(lines[clash_start + 1:flclash_start]),
+        clash_replacements,
+        "Clash",
+    )
+    flclash_section = replace_section_urls(
+        "".join(lines[flclash_start + 1:]),
+        flclash_replacements,
+        "FlClash",
+    )
 
-    for key, url in replacements.items():
-        pattern = rf"(?m)^{re.escape(key)}=.*$"
-
-        if not re.search(pattern, section_text):
-            raise RuntimeError(
-                f"Clash 区块中缺少字段：{key}。"
-                "为保护 FlClash 和其他配置，停止提交。"
-            )
-
-        # 兼容旧配置中已有的 https\://。
-        # 替换成新的正常 HTTPS URL。
-        section_text = re.sub(
-            pattern,
-            lambda _: f"{key}={url}",
-            section_text,
-        )
-
-    # 重组文件，FlClash 区块不做任何修改。
     updated = (
         "".join(lines[:clash_start + 1])
-        + section_text
-        + "".join(lines[flclash_start:])
+        + clash_section
+        + lines[flclash_start]
+        + flclash_section
     )
 
     if updated == content:
-        print("Clash 配置没有变化，跳过提交。")
+        print("配置没有变化，跳过提交。")
         return
 
     payload = {
-        "message": "chore: update Clash download links",
+        "message": "chore: update Clash and FlClash download links",
         "content": base64.b64encode(
             updated.encode("utf-8")
         ).decode("ascii"),
@@ -461,7 +469,7 @@ def update_config(replacements):
         payload,
     )
 
-    print("Clash 区块更新成功；FlClash 区块未修改。")
+    print("Clash 与 FlClash 区块更新成功。")
 
 
 # ============================================================
@@ -469,7 +477,8 @@ def update_config(replacements):
 # ============================================================
 
 def main():
-    replacements = {}
+    clash_replacements = {}
+    flclash_replacements = {}
 
     # --------------------------------------------------------
     # 一、Clash Verge Rev
@@ -530,7 +539,7 @@ def main():
     for key, pattern in verge_specs.items():
         asset = find_asset(verge, pattern)
 
-        replacements[key] = accelerated_url(
+        clash_replacements[key] = accelerated_url(
             target_asset_url(target_tag, asset["name"])
         )
 
@@ -559,14 +568,57 @@ def main():
     for key, pattern in android_specs.items():
         asset = find_asset(android, pattern)
 
-        replacements[key] = accelerated_url(
+        clash_replacements[key] = accelerated_url(
             asset["browser_download_url"]
         )
 
         print(f"{key}: {asset['name']}")
 
     # --------------------------------------------------------
-    # 三、仅更新 Clash 区块
+    # 三、FlClash
+    # --------------------------------------------------------
+
+    print()
+    print("=" * 60)
+    print("检查 FlClash")
+    print("=" * 60)
+
+    flclash = latest_release(FLCLASH_REPO)
+
+    flclash_specs = {
+        "Windows_x64_url":
+            r"FlClash-.*-windows-amd64-setup\.exe",
+
+        "Windows_zip_url":
+            r"FlClash-.*-windows-amd64(?:-portable)?\.zip",
+
+        "Mac_intel_url":
+            r"FlClash-.*-macos-amd64\.dmg",
+
+        "Mac_apple_url":
+            r"FlClash-.*-macos-arm64\.dmg",
+
+        "Android_arm_url":
+            r"FlClash-.*-android-(?:x86_64|amd64)\.apk",
+
+        "Android_v8a_url":
+            r"FlClash-.*-android-arm64(?:-v8a)?\.apk",
+
+        "Android_v7a_url":
+            r"FlClash-.*-android-(?:armeabi-v7a|armv7)\.apk",
+    }
+
+    for key, pattern in flclash_specs.items():
+        asset = find_asset(flclash, pattern)
+
+        flclash_replacements[key] = accelerated_url(
+            asset["browser_download_url"]
+        )
+
+        print(f"{key}: {asset['name']}")
+
+    # --------------------------------------------------------
+    # 四、更新 link/clash.txt
     # --------------------------------------------------------
 
     print()
@@ -574,7 +626,7 @@ def main():
     print("更新 link/clash.txt")
     print("=" * 60)
 
-    update_config(replacements)
+    update_config(clash_replacements, flclash_replacements)
 
     print()
     print("=" * 60)
